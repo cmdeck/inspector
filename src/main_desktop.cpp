@@ -15,7 +15,13 @@ public:
               .minWidth = 640,
               .minHeight = 420,
               .initialThemeMode = guikit::ThemeMode::Dark
-          }) {}
+          }) {
+        m_workbench.FileSource().SetWakeCallback([this]() { this->WakeUp(); });
+    }
+
+    ~DesktopInspectorWindow() override {
+        m_workbench.FileSource().SetWakeCallback({});
+    }
 
     cmdeck::inspector::InspectorWorkbench& Workbench() noexcept { return m_workbench; }
 
