@@ -90,7 +90,6 @@ private:
     guikit::inspector::DataInspector m_compareView{};
 
     keel::Array<keel::String> m_recentFiles{};
-    keel::String m_statusMsg{};
 };
 
 } // namespace cmdeck::inspector

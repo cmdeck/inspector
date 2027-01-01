@@ -93,7 +93,6 @@ void InspectorWorkbench::OpenFile(keel::StringRef filePath) {
     m_tabs.push_back(keel::move(tab));
     m_activeTab = keel::as<keel::i32>(m_tabs.size() - 1u);
     RecordRecentFile(filePath);
-    m_statusMsg = keel::format("Opened {}", base.empty() ? filePath : base);
 }
 
 void InspectorWorkbench::OpenCompareFile(keel::StringRef filePath) {
@@ -108,7 +107,6 @@ void InspectorWorkbench::OpenCompareFile(keel::StringRef filePath) {
     m_comparePath = keel::String::from(filePath);
     m_compareView.OpenTarget(filePath);
     RecordRecentFile(filePath);
-    m_statusMsg = keel::format("Compare target: {}", keel::path_basename(filePath));
 }
 
 void InspectorWorkbench::CloseTab(keel::usize tabIndex) {
@@ -144,7 +142,6 @@ void InspectorWorkbench::RefreshActive() {
     const keel::StringRef activePath = ActiveFilePath();
     if (!activePath.empty()) {
         m_source.InvalidateFile(activePath);
-        m_statusMsg = keel::format("Reloaded {}", keel::path_basename(activePath));
     }
     if (m_splitCompare && !m_comparePath.empty()) {
         m_source.InvalidateFile(m_comparePath.as_ref());
@@ -244,12 +241,6 @@ bool InspectorWorkbench::ExportActiveSliceCsv(
         if (outError) *outError = keel::String::from("Failed to write CSV file to disk");
         return false;
     }
-    m_statusMsg = keel::format(
-        "Exported {}x{} slice to {}",
-        tile.rowCount,
-        tile.colCount,
-        keel::path_basename(destCsvPath)
-    );
     return true;
 }
 
@@ -364,11 +355,24 @@ void InspectorWorkbench::TriggerExportCsvDialog(guikit::Context& ui) {
     dlg.defaultPath = m_cfg.defaultOpenDirectory.as_ref();
     dlg.defaultName = "slice_export.csv";
     dlg.filters = keel::ArrayRef<guikit::FileDialogFilter>(csvFilter, 1u);
-    guikit::ShowFileDialogAsync(ui, dlg, [this](guikit::FileDialogResult res) {
+    guikit::Context* uiPtr = &ui;
+    guikit::ShowFileDialogAsync(ui, dlg, [this, uiPtr](guikit::FileDialogResult res) {
         if (res.accepted && !res.paths.empty()) {
             keel::String err{};
-            if (!ExportActiveSliceCsv(res.paths[0].as_ref(), 4096u, 512u, &err)) {
-                m_statusMsg = keel::move(err);
+            if (ExportActiveSliceCsv(res.paths[0].as_ref(), 4096u, 512u, &err)) {
+                keel::discard(guikit::ShowToast(*uiPtr, {
+                    .title = "Exported CSV Slice",
+                    .message = uiPtr->AllocString(res.paths[0].as_ref()),
+                    .variant = guikit::UiVariant::Success,
+                    .duration = 3.0f
+                }));
+            } else {
+                keel::discard(guikit::ShowToast(*uiPtr, {
+                    .title = "CSV Export Failed",
+                    .message = uiPtr->AllocString(err.empty() ? keel::StringRef("Unable to export slice") : err.as_ref()),
+                    .variant = guikit::UiVariant::Danger,
+                    .duration = 4.0f
+                }));
             }
         }
     });
@@ -433,11 +437,6 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
                     TriggerOpenDialog(ui, true);
                 }
             }
-        }
-
-        tb.Spacer();
-        if (!m_statusMsg.empty()) {
-            tb.Label(m_statusMsg.as_ref(), true);
         }
     }
 
