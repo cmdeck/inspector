@@ -535,7 +535,6 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
     // 4. Active Inspector Pane (or Side-by-Side Split Compare)
     auto& primaryView = *m_tabs[keel::as<keel::usize>(m_activeTab)].view;
     guikit::inspector::DataInspectorOptions paneOpts{};
-    paneOpts.showTitleBar = true;
     paneOpts.width = SizeMode::Stretch;
     paneOpts.height = SizeMode::Stretch;
 
