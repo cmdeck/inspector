@@ -19,8 +19,9 @@ struct InspectorWorkbenchConfig {
 };
 
 /// Standalone & embeddable multi-tab scientific Data, Signal, Image & DICOM Inspector Workbench.
-/// Supports multiple open file tabs, side-by-side Split Compare mode, persistent Recent Files,
-/// live file reload, and 2D slice CSV export — with zero `numkit` or OS kernel dependency.
+/// Provides an IDE-style top `File / View / Export` menu bar unified with inline navigation breadcrumbs,
+/// multiple open file tabs, persistent Recent Files, live file reload, and multi-format export —
+/// with zero `numkit` or OS kernel dependency.
 class InspectorWorkbench {
 public:
     explicit InspectorWorkbench(const InspectorWorkbenchConfig& cfg = {});
@@ -31,9 +32,6 @@ public:
 
     /// Opens `filePath` in a new tab (or focuses the existing tab if already open).
     void OpenFile(keel::StringRef filePath);
-
-    /// Opens `filePath` specifically inside the secondary Split Compare pane (enabling Split Compare).
-    void OpenCompareFile(keel::StringRef filePath);
 
     /// Closes the tab at `tabIndex`.
     void CloseTab(keel::usize tabIndex);
@@ -53,9 +51,8 @@ public:
     [[nodiscard]] keel::usize TabCount() const noexcept;
     [[nodiscard]] keel::i32 ActiveTabIndex() const noexcept { return m_activeTab; }
     [[nodiscard]] keel::StringRef ActiveFilePath() const noexcept;
-
-    [[nodiscard]] bool IsSplitCompare() const noexcept { return m_splitCompare; }
-    void SetSplitCompare(bool enabled) noexcept;
+    [[nodiscard]] guikit::inspector::DataInspector* ActiveInspector() noexcept;
+    [[nodiscard]] const guikit::inspector::DataInspector* ActiveInspector() const noexcept;
 
     [[nodiscard]] keel::ArrayRef<keel::String> RecentFiles() const noexcept { return m_recentFiles.as_ref(); }
     void ClearRecentFiles();
@@ -76,18 +73,13 @@ private:
     void LoadRecentFiles();
     void SaveRecentFiles() const;
     void RecordRecentFile(keel::StringRef filePath);
-    void TriggerOpenDialog(guikit::Context& ui, bool forComparePane);
-    void TriggerExportCsvDialog(guikit::Context& ui);
+    void TriggerOpenDialog(guikit::Context& ui);
+    void TriggerSaveAsDialog(guikit::Context& ui);
 
     InspectorWorkbenchConfig m_cfg{};
     guikit::inspector::FileInspectSource m_source;
     keel::Array<OpenDocumentTab> m_tabs{};
     keel::i32 m_activeTab = -1;
-
-    bool m_splitCompare = false;
-    keel::f32 m_splitRatio = 0.50f;
-    keel::String m_comparePath{};
-    guikit::inspector::DataInspector m_compareView{};
 
     keel::Array<keel::String> m_recentFiles{};
 };

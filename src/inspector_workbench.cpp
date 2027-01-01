@@ -57,18 +57,18 @@ keel::StringRef InspectorWorkbench::ActiveFilePath() const noexcept {
     return {};
 }
 
-void InspectorWorkbench::SetSplitCompare(bool enabled) noexcept {
-    m_splitCompare = enabled;
-    if (m_splitCompare && !m_compareView.HasTarget()) {
-        if (!m_tabs.empty()) {
-            const keel::usize fallbackIdx = (m_tabs.size() >= 2u && m_activeTab == 0) ? 1u : 0u;
-            m_comparePath = m_tabs[fallbackIdx].filePath.clone();
-            m_compareView.OpenTarget(m_comparePath.as_ref());
-        }
+guikit::inspector::DataInspector* InspectorWorkbench::ActiveInspector() noexcept {
+    if (m_activeTab >= 0 && keel::as<keel::usize>(m_activeTab) < m_tabs.size()) {
+        return m_tabs[keel::as<keel::usize>(m_activeTab)].view.get();
     }
-    if (!m_splitCompare) {
-        m_compareView.StopSignalPlayback();
+    return nullptr;
+}
+
+const guikit::inspector::DataInspector* InspectorWorkbench::ActiveInspector() const noexcept {
+    if (m_activeTab >= 0 && keel::as<keel::usize>(m_activeTab) < m_tabs.size()) {
+        return m_tabs[keel::as<keel::usize>(m_activeTab)].view.get();
     }
+    return nullptr;
 }
 
 void InspectorWorkbench::OpenFile(keel::StringRef filePath) {
@@ -95,20 +95,6 @@ void InspectorWorkbench::OpenFile(keel::StringRef filePath) {
     RecordRecentFile(filePath);
 }
 
-void InspectorWorkbench::OpenCompareFile(keel::StringRef filePath) {
-    if (filePath.empty()) {
-        return;
-    }
-    if (m_tabs.empty()) {
-        OpenFile(filePath);
-        return;
-    }
-    m_splitCompare = true;
-    m_comparePath = keel::String::from(filePath);
-    m_compareView.OpenTarget(filePath);
-    RecordRecentFile(filePath);
-}
-
 void InspectorWorkbench::CloseTab(keel::usize tabIndex) {
     if (tabIndex >= m_tabs.size()) {
         return;
@@ -119,8 +105,6 @@ void InspectorWorkbench::CloseTab(keel::usize tabIndex) {
     m_tabs.erase(tabIndex);
     if (m_tabs.empty()) {
         m_activeTab = -1;
-        m_splitCompare = false;
-        m_compareView.Clear();
     } else if (m_activeTab >= keel::as<keel::i32>(m_tabs.size())) {
         m_activeTab = keel::as<keel::i32>(m_tabs.size() - 1u);
     }
@@ -134,17 +118,12 @@ void InspectorWorkbench::CloseAllTabs() {
     }
     m_tabs.clear();
     m_activeTab = -1;
-    m_splitCompare = false;
-    m_compareView.Clear();
 }
 
 void InspectorWorkbench::RefreshActive() {
     const keel::StringRef activePath = ActiveFilePath();
     if (!activePath.empty()) {
         m_source.InvalidateFile(activePath);
-    }
-    if (m_splitCompare && !m_comparePath.empty()) {
-        m_source.InvalidateFile(m_comparePath.as_ref());
     }
 }
 
@@ -154,94 +133,12 @@ bool InspectorWorkbench::ExportActiveSliceCsv(
     keel::u32 maxCols,
     keel::String* outError
 ) {
-    if (m_activeTab < 0 || keel::as<keel::usize>(m_activeTab) >= m_tabs.size()) {
+    auto* activeView = ActiveInspector();
+    if (activeView == nullptr) {
         if (outError) *outError = keel::String::from("No active document tab");
         return false;
     }
-    auto& activeView = *m_tabs[keel::as<keel::usize>(m_activeTab)].view;
-    const bool wasAsync = m_source.IsAsyncEnabled();
-    if (wasAsync) {
-        m_source.SetAsyncEnabled(false);
-    }
-
-    guikit::inspector::InspectNodeSnapshot snap{};
-    bool pending = false;
-    const bool gotNode = m_source.QueryNode(activeView.RootUri(), activeView.Path(), snap, pending);
-    if (!gotNode || !snap.ok || !snap.CanViewAs(guikit::inspector::InspectViewMask::Tensor)) {
-        if (wasAsync) m_source.SetAsyncEnabled(true);
-        if (outError) *outError = keel::String::from("Active node does not expose a 2D slice or table");
-        return false;
-    }
-
-    guikit::inspector::InspectSliceSpec slice = activeView.Tensor().SliceSpec().Clone();
-    slice.NormalizeForDims(snap.tensor.dims.as_ref());
-    const keel::u64 totalRows = snap.tensor.RowsForAxes(slice.rowDim);
-    const keel::u64 totalCols = snap.tensor.ColsForAxes(slice.colDim);
-    const keel::u32 rCnt = keel::as<keel::u32>(totalRows > maxRows ? maxRows : totalRows);
-    const keel::u32 cCnt = keel::as<keel::u32>(totalCols > maxCols ? maxCols : totalCols);
-
-    guikit::inspector::InspectTensorTile tile{};
-    const bool gotTile = m_source.QueryTensorTile(
-        activeView.RootUri(),
-        activeView.Path(),
-        slice,
-        0u,
-        0u,
-        rCnt,
-        cCnt,
-        tile,
-        pending
-    );
-    if (wasAsync) {
-        m_source.SetAsyncEnabled(true);
-    }
-    if (!gotTile) {
-        if (outError) *outError = keel::String::from("Failed to read tensor slice");
-        return false;
-    }
-
-    keel::String csv{};
-    if (snap.tensor.isTable && !snap.tensor.tableColumns.empty()) {
-        for (keel::u32 c = 0u; c < tile.colCount; ++c) {
-            if (c > 0u) csv.push_back(',');
-            if (c < snap.tensor.tableColumns.size()) {
-                csv.append(snap.tensor.tableColumns[c].name.as_ref());
-            } else {
-                csv.append(keel::format("Col{}", c + 1u).as_ref());
-            }
-        }
-        csv.push_back('\n');
-    }
-
-    for (keel::u32 r = 0u; r < tile.rowCount; ++r) {
-        if (r > 0u) csv.push_back('\n');
-        for (keel::u32 c = 0u; c < tile.colCount; ++c) {
-            if (c > 0u) csv.push_back(',');
-            const keel::usize idx = keel::as<keel::usize>(r) * tile.colCount + c;
-            if (tile.hasStrings) {
-                if (idx < tile.stringValues.size()) {
-                    csv.append(tile.stringValues[idx].as_ref());
-                }
-            } else if (idx < tile.realValues.size()) {
-                csv.append(guikit::inspector::FormatInspectNumber(
-                    tile.realValues[idx],
-                    guikit::inspector::InspectNumberFormat::Compact,
-                    8
-                ).as_ref());
-            }
-        }
-    }
-    csv.push_back('\n');
-
-    const keel::Error werr = keel::fs_write_file(
-        destCsvPath,
-        keel::ByteRef(reinterpret_cast<const keel::u8*>(csv.data()), csv.size())
-    );
-    if (!werr.is_ok()) {
-        if (outError) *outError = keel::String::from("Failed to write CSV file to disk");
-        return false;
-    }
-    return true;
+    return activeView->ExportDelimitedSlice(m_source, destCsvPath, ',', maxRows, maxCols, outError);
 }
 
 void InspectorWorkbench::LoadRecentFiles() {
@@ -325,55 +222,71 @@ void InspectorWorkbench::SetRecentFilesStorePath(keel::StringRef storePath) {
     }
 }
 
-void InspectorWorkbench::TriggerOpenDialog(guikit::Context& ui, bool forComparePane) {
+void InspectorWorkbench::TriggerOpenDialog(guikit::Context& ui) {
     guikit::FileDialogOptions dlg{};
-    dlg.kind = forComparePane ? guikit::FileDialogKind::OpenFile : guikit::FileDialogKind::OpenFiles;
-    dlg.title = forComparePane ? "Open Compare File" : "Open File(s) in Inspector";
+    dlg.kind = guikit::FileDialogKind::OpenFiles;
+    dlg.title = "Open File(s) in Inspector";
     dlg.defaultPath = m_cfg.defaultOpenDirectory.as_ref();
     dlg.filters = keel::ArrayRef<guikit::FileDialogFilter>(kInspectorFileFilters, 2u);
-    guikit::ShowFileDialogAsync(ui, dlg, [this, forComparePane](guikit::FileDialogResult res) {
+    guikit::ShowFileDialogAsync(ui, dlg, [this](guikit::FileDialogResult res) {
         if (!res.accepted || res.paths.empty()) {
             return;
         }
-        if (forComparePane) {
-            OpenCompareFile(res.paths[0].as_ref());
-        } else {
-            for (keel::usize i = 0u; i < res.paths.size(); ++i) {
-                OpenFile(res.paths[i].as_ref());
-            }
+        for (keel::usize i = 0u; i < res.paths.size(); ++i) {
+            OpenFile(res.paths[i].as_ref());
         }
     });
 }
 
-void InspectorWorkbench::TriggerExportCsvDialog(guikit::Context& ui) {
-    guikit::FileDialogFilter csvFilter[1] = {
-        {.name = "CSV File (*.csv)", .pattern = "*.csv"}
+void InspectorWorkbench::TriggerSaveAsDialog(guikit::Context& ui) {
+    auto* activeView = ActiveInspector();
+    if (activeView == nullptr || !activeView->HasTarget()) {
+        return;
+    }
+    const keel::StringRef curPath = ActiveFilePath();
+    const keel::StringRef defDir = !m_cfg.defaultOpenDirectory.empty()
+        ? m_cfg.defaultOpenDirectory.as_ref()
+        : keel::path_dirname(curPath);
+    const keel::StringRef defName = !activeView->Path().empty() &&
+                                    activeView->Path().back().kind == guikit::inspector::InspectStepKind::Child
+        ? activeView->Path().back().name.as_ref()
+        : keel::path_basename(curPath);
+
+    guikit::FileDialogFilter allFilter[1] = {
+        {.name = "All Files (*.*)", .pattern = "*.*"}
     };
     guikit::FileDialogOptions dlg{};
     dlg.kind = guikit::FileDialogKind::SaveFile;
-    dlg.title = "Export Active 2D Slice to CSV";
-    dlg.defaultPath = m_cfg.defaultOpenDirectory.as_ref();
-    dlg.defaultName = "slice_export.csv";
-    dlg.filters = keel::ArrayRef<guikit::FileDialogFilter>(csvFilter, 1u);
+    dlg.title = "Save Copy As";
+    dlg.defaultPath = defDir;
+    dlg.defaultName = defName;
+    dlg.filters = keel::ArrayRef<guikit::FileDialogFilter>(allFilter, 1u);
+
     guikit::Context* uiPtr = &ui;
-    guikit::ShowFileDialogAsync(ui, dlg, [this, uiPtr](guikit::FileDialogResult res) {
-        if (res.accepted && !res.paths.empty()) {
-            keel::String err{};
-            if (ExportActiveSliceCsv(res.paths[0].as_ref(), 4096u, 512u, &err)) {
-                keel::discard(guikit::ShowToast(*uiPtr, {
-                    .title = "Exported CSV Slice",
-                    .message = uiPtr->AllocString(res.paths[0].as_ref()),
-                    .variant = guikit::UiVariant::Success,
-                    .duration = 3.0f
-                }));
-            } else {
-                keel::discard(guikit::ShowToast(*uiPtr, {
-                    .title = "CSV Export Failed",
-                    .message = uiPtr->AllocString(err.empty() ? keel::StringRef("Unable to export slice") : err.as_ref()),
-                    .variant = guikit::UiVariant::Danger,
-                    .duration = 4.0f
-                }));
-            }
+    const keel::i32 tabSnapshot = m_activeTab;
+    guikit::ShowFileDialogAsync(ui, dlg, [this, uiPtr, tabSnapshot](guikit::FileDialogResult res) {
+        if (!res.accepted || res.paths.empty()) {
+            return;
+        }
+        if (tabSnapshot < 0 || keel::as<keel::usize>(tabSnapshot) >= m_tabs.size()) {
+            return;
+        }
+        auto& targetInsp = *m_tabs[keel::as<keel::usize>(tabSnapshot)].view;
+        keel::String err{};
+        if (targetInsp.SaveCopyAs(m_source, res.paths[0].as_ref(), &err)) {
+            keel::discard(guikit::ShowToast(*uiPtr, {
+                .title = "Saved Copy",
+                .message = uiPtr->AllocString(res.paths[0].as_ref()),
+                .variant = guikit::UiVariant::Success,
+                .duration = 3.0f
+            }));
+        } else {
+            keel::discard(guikit::ShowToast(*uiPtr, {
+                .title = "Save As Failed",
+                .message = uiPtr->AllocString(err.empty() ? keel::StringRef("Unable to save file") : err.as_ref()),
+                .variant = guikit::UiVariant::Danger,
+                .duration = 4.0f
+            }));
         }
     });
 }
@@ -388,55 +301,137 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
     auto root = Column(ui, {.gap = 0.0f, .width = SizeMode::Stretch, .height = SizeMode::Stretch});
     keel::discard(root);
 
-    // 1. Top Workbench Command Toolbar
+    guikit::inspector::DataInspector* activeView = ActiveInspector();
+    guikit::inspector::DataInspectorOptions paneOpts{};
+    paneOpts.showNavigationBar = false;
+    paneOpts.showExtractButton = false;
+    paneOpts.width = SizeMode::Stretch;
+    paneOpts.height = SizeMode::Stretch;
+    if (activeView != nullptr) {
+        activeView->SyncSnapshot(ui, m_source);
+        const keel::usize activeIdx = keel::as<keel::usize>(m_activeTab);
+        paneOpts.onClose = [this, activeIdx]() {
+            CloseTab(activeIdx);
+        };
+    }
+
+    // 1. Unified Top IDE Bar: MenuBar (File / View / Export) + Inline Navigation Controls
+    bool pendingCloseActiveTab = false;
+    bool pendingCloseAllTabs = false;
+    keel::Optional<keel::String> pendingOpenRecent{};
     {
-        auto tb = Toolbar(ui, {.style = ToolbarStyle::Header, .size = UiSize::Sm});
-        if (tb.Action({
-                .text = "Open File...",
-                .icon = Icon::Folder(),
-                .tooltip = "Open MAT, HDF5, WAV/FLAC/MP3, PNG/JPEG/TIFF, DICOM, or CSV/XLS"
-            }).clicked) {
-            TriggerOpenDialog(ui, false);
+        auto tb = Toolbar(ui, {
+            .style = ToolbarStyle::Header,
+            .overflow = ToolbarOverflow::Clip,
+            .size = UiSize::Sm
+        });
+        {
+            auto mb = MenuBar(ui, {
+                .overflow = MenuBarOverflow::Clip,
+                .size = UiSize::Sm
+            });
+
+            if (auto fileMenu = mb.Menu("File")) {
+                if (fileMenu.Item("Open File...", {.action = KeyAction::Open, .icon = Icon::Folder()}).clicked) {
+                    TriggerOpenDialog(ui);
+                }
+                if (auto recentMenu = fileMenu.SubMenu("Open Recent", {.disabled = m_recentFiles.empty()})) {
+                    for (keel::usize i = 0u; i < m_recentFiles.size() && i < 12u; ++i) {
+                        const keel::StringRef p = m_recentFiles[i].as_ref();
+                        const keel::StringRef base = keel::path_basename(p);
+                        if (recentMenu.Item(base.empty() ? p : base).clicked) {
+                            pendingOpenRecent = keel::String::from(p);
+                        }
+                    }
+                    recentMenu.Separator();
+                    if (recentMenu.Item("Clear Recent Files").clicked) {
+                        ClearRecentFiles();
+                    }
+                }
+
+                fileMenu.Separator();
+
+                if (fileMenu.Item("Save", {
+                        .action = KeyAction::Save,
+                        .icon = Icon::Save(),
+                        .disabled = (activeView == nullptr || !activeView->IsDirty())
+                    }).clicked) {
+                    if (activeView != nullptr) {
+                        if (activeView->SaveDirtyChanges(m_source)) {
+                            keel::discard(ShowToast(ui, {
+                                .title = "Saved Changes",
+                                .message = ui.AllocString(ActiveFilePath()),
+                                .variant = UiVariant::Success,
+                                .duration = 2.5f
+                            }));
+                        } else {
+                            const keel::StringRef saveErr = activeView->TextSession().SaveError();
+                            keel::discard(ShowToast(ui, {
+                                .title = "Save Failed",
+                                .message = ui.AllocString(saveErr.empty() ? keel::StringRef("Unable to save changes") : saveErr),
+                                .variant = UiVariant::Danger,
+                                .duration = 4.0f
+                            }));
+                        }
+                    }
+                }
+
+                if (fileMenu.Item("Save As...", {
+                        .action = KeyAction::SaveAs,
+                        .disabled = (activeView == nullptr || !activeView->HasTarget())
+                    }).clicked) {
+                    TriggerSaveAsDialog(ui);
+                }
+
+                if (fileMenu.Item("Reload", {
+                        .chord = KeyChord(Key::F5),
+                        .icon = Icon::Refresh(),
+                        .disabled = (activeView == nullptr)
+                    }).clicked) {
+                    RefreshActive();
+                }
+
+                fileMenu.Separator();
+
+                if (fileMenu.Item("Close Tab", {
+                        .action = KeyAction::CloseTab,
+                        .icon = Icon::Close(),
+                        .disabled = (activeView == nullptr)
+                    }).clicked) {
+                    pendingCloseActiveTab = true;
+                }
+                if (fileMenu.Item("Close All Tabs", {.disabled = m_tabs.empty()}).clicked) {
+                    pendingCloseAllTabs = true;
+                }
+            }
+
+            if (auto viewMenu = mb.Menu("View", {.disabled = (activeView == nullptr)})) {
+                if (activeView != nullptr) {
+                    activeView->RenderViewMenuItems(viewMenu, ui);
+                }
+            }
+
+            if (auto exportMenu = mb.Menu("Export", {.disabled = (activeView == nullptr)})) {
+                if (activeView != nullptr) {
+                    activeView->RenderExportMenuItems(exportMenu, ui, m_source, m_cfg.defaultOpenDirectory.as_ref());
+                }
+            }
         }
 
-        if (!m_tabs.empty()) {
-            if (tb.Action({
-                    .text = "Reload",
-                    .icon = Icon::Refresh(),
-                    .tooltip = "Reload active file from disk"
-                }).clicked) {
-                RefreshActive();
-            }
-
-            const auto& activeSnap = m_tabs[keel::as<keel::usize>(m_activeTab)].view->Snapshot();
-            if (activeSnap.ok && activeSnap.CanViewAs(guikit::inspector::InspectViewMask::Tensor)) {
-                if (tb.Action({
-                        .text = "Export CSV...",
-                        .icon = Icon::Download(),
-                        .tooltip = "Export active 2D tensor/table slice to CSV"
-                    }).clicked) {
-                    TriggerExportCsvDialog(ui);
-                }
-            }
-
+        if (activeView != nullptr) {
             tb.Separator();
-            bool splitFlag = m_splitCompare;
-            if (tb.Toggle(splitFlag, {
-                    .text = "Split Compare",
-                    .icon = Icon::PanelRight(),
-                    .tooltip = "Compare two inspected files or datasets side-by-side"
-                }).changed) {
-                SetSplitCompare(splitFlag);
-            }
-            if (m_splitCompare) {
-                if (tb.Action({
-                        .text = "Compare Target...",
-                        .icon = Icon::Folder(),
-                        .tooltip = "Choose file for right-hand comparison pane"
-                    }).clicked) {
-                    TriggerOpenDialog(ui, true);
-                }
-            }
+            activeView->RenderNavigationControls(ui, m_source, paneOpts);
+        }
+    }
+
+    if (pendingOpenRecent.has_value()) {
+        OpenFile(pendingOpenRecent.value().as_ref());
+    }
+    if (pendingCloseAllTabs) {
+        CloseAllTabs();
+    } else if (pendingCloseActiveTab && activeView != nullptr) {
+        if (activeView->RequestClose()) {
+            CloseTab(keel::as<keel::usize>(m_activeTab));
         }
     }
 
@@ -445,8 +440,12 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
         keel::Array<TabItem> items{};
         items.reserve(m_tabs.size());
         for (keel::usize i = 0u; i < m_tabs.size(); ++i) {
+            const bool dirty = (m_tabs[i].view && m_tabs[i].view->IsDirty());
+            const keel::StringRef lbl = dirty
+                ? ui.Format("{} *", m_tabs[i].label.as_ref())
+                : m_tabs[i].label.as_ref();
             items.push_back(TabItem{
-                .text = m_tabs[i].label.as_ref(),
+                .text = lbl,
                 .tooltip = m_tabs[i].filePath.as_ref(),
                 .closable = true
             });
@@ -458,12 +457,20 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
             TabBarOptions{.style = TabBarStyle::Card, .size = UiSize::Sm}
         );
         if (tabRes.closedIndex.has_value()) {
-            CloseTab(tabRes.closedIndex.value());
+            const keel::usize closeIdx = tabRes.closedIndex.value();
+            if (closeIdx < m_tabs.size()) {
+                if (!m_tabs[closeIdx].view || m_tabs[closeIdx].view->RequestClose()) {
+                    CloseTab(closeIdx);
+                } else {
+                    m_activeTab = keel::as<keel::i32>(closeIdx);
+                }
+            }
         }
     }
 
     // 3. Welcome / Recent Files Empty Screen when no tabs are open
-    if (m_tabs.empty() || m_activeTab < 0 || keel::as<keel::usize>(m_activeTab) >= m_tabs.size()) {
+    activeView = ActiveInspector();
+    if (activeView == nullptr) {
         auto center = Box(ui, {
             .direction = FlexDirection::Column,
             .gap = 16.0f,
@@ -476,7 +483,7 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
         keel::discard(center);
 
         Heading(ui, HeadingOptions{.label = "CMDeck Data & Media Inspector", .level = HeadingLevel::H2});
-        Text(ui, "Standalone universal scientific inspector for MAT, HDF5, WAV/FLAC/MP3, PNG/JPEG/TIFF, DICOM (HU + Tags), and CSV/XLS.", {
+        Text(ui, "Standalone universal scientific inspector for MAT, FIG, HDF5, Archives, JSON/XML, WAV/FLAC/MP3, PNG/JPEG/TIFF, DICOM, and CSV/XLS.", {
             .role = TextRole::BodyMedium,
             .variant = UiVariant::Muted
         });
@@ -487,7 +494,7 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
                 .style = ButtonStyle::Solid,
                 .variant = UiVariant::Primary
             }).clicked) {
-            TriggerOpenDialog(ui, false);
+            TriggerOpenDialog(ui);
         }
 
         if (!m_recentFiles.empty()) {
@@ -532,38 +539,12 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
         return;
     }
 
-    // 4. Active Inspector Pane (or Side-by-Side Split Compare)
-    auto& primaryView = *m_tabs[keel::as<keel::usize>(m_activeTab)].view;
-    guikit::inspector::DataInspectorOptions paneOpts{};
-    paneOpts.width = SizeMode::Stretch;
-    paneOpts.height = SizeMode::Stretch;
-
-    if (!m_splitCompare) {
-        primaryView.Render(ui, m_source, paneOpts);
-        return;
-    }
-
-    auto split = SplitView(ui, m_splitRatio, {
-        .orientation = Orientation::Horizontal,
-        .minRatio = 0.20f,
-        .maxRatio = 0.80f,
-        .width = SizeMode::Stretch,
-        .height = SizeMode::Stretch
-    });
-    {
-        auto left = split.First();
-        keel::discard(left);
-        auto scope = ui.IdScope("primary_pane");
-        keel::discard(scope);
-        primaryView.Render(ui, m_source, paneOpts);
-    }
-    {
-        auto right = split.Second();
-        keel::discard(right);
-        auto scope = ui.IdScope("compare_pane");
-        keel::discard(scope);
-        m_compareView.Render(ui, m_source, paneOpts);
-    }
+    // 4. Active Inspector Pane
+    const keel::usize activeIdx = keel::as<keel::usize>(m_activeTab);
+    paneOpts.onClose = [this, activeIdx]() {
+        CloseTab(activeIdx);
+    };
+    activeView->Render(ui, m_source, paneOpts);
 }
 
 } // namespace cmdeck::inspector

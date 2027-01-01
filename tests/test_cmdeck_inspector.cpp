@@ -88,12 +88,12 @@ void TestWorkbenchTabsSplitAndCsvExport() {
     CHECK(static_cast<bool>(exportedBytes));
     CHECK(exportedBytes.value().size() > 10u);
 
-    // Enable Split Compare & render side-by-side
-    wb.OpenCompareFile(csv2.as_ref());
-    CHECK(wb.IsSplitCompare());
-    ui.BeginFrame(guikit::Vec2{1100.0f, 720.0f}, 1.0f);
-    wb.Render(ui);
-    ui.EndFrame(canvas);
+    // Export active slice to TSV via ActiveInspector()
+    CHECK(wb.ActiveInspector() != nullptr);
+    const keel::String tsvPath = keel::format("{}/exported_slice.tsv", dir.as_ref());
+    CHECK(wb.ActiveInspector()->ExportDelimitedSlice(wb.FileSource(), tsvPath.as_ref(), '\t', 100u, 100u, &expErr));
+    auto tsvBytes = keel::fs_read_file(tsvPath.as_ref());
+    CHECK(static_cast<bool>(tsvBytes) && tsvBytes.value().size() > 10u);
 
     wb.CloseTab(0u);
     CHECK(wb.TabCount() == 1u);
