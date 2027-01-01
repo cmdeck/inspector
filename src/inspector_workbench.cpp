@@ -10,11 +10,11 @@ namespace {
 
 constexpr guikit::FileDialogFilter kInspectorFileFilters[2] = {
     {
-        .name = "All Inspectable Data & Media",
-        .pattern = "*.mat;*.h5;*.hdf5;*.he5;*.nde;*.wav;*.flac;*.mp3;*.aiff;*.caf;*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp;*.gif;*.dcm;*.dicom;*.csv;*.tsv;*.xls;*.xlsx"
+        .name = "All Inspectable Data, Archives & Media",
+        .pattern = "*.mat;*.fig;*.h5;*.hdf5;*.he5;*.nde;*.zip;*.tar;*.tgz;*.txz;*.7z;*.json;*.xml;*.md;*.wav;*.flac;*.mp3;*.aiff;*.caf;*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp;*.gif;*.dcm;*.dicom;*.csv;*.tsv;*.xls;*.xlsx"
     },
     {
-        .name = "All Files",
+        .name = "All Files (Text & Hex)",
         .pattern = "*.*"
     }
 };
@@ -67,7 +67,7 @@ void InspectorWorkbench::SetSplitCompare(bool enabled) noexcept {
         }
     }
     if (!m_splitCompare) {
-        m_compareView.SignalView().StopPlayback();
+        m_compareView.StopSignalPlayback();
     }
 }
 
@@ -87,7 +87,7 @@ void InspectorWorkbench::OpenFile(keel::StringRef filePath) {
     tab.filePath = keel::String::from(filePath);
     const keel::StringRef base = keel::path_basename(filePath);
     tab.label = base.empty() ? keel::String::from(filePath) : keel::String::from(base);
-    tab.view = keel::make_unique<guikit::inspector::InspectorView>();
+    tab.view = keel::make_unique<guikit::inspector::DataInspector>();
     tab.view->OpenTarget(filePath);
 
     m_tabs.push_back(keel::move(tab));
@@ -170,13 +170,13 @@ bool InspectorWorkbench::ExportActiveSliceCsv(
     guikit::inspector::InspectNodeSnapshot snap{};
     bool pending = false;
     const bool gotNode = m_source.QueryNode(activeView.RootUri(), activeView.Path(), snap, pending);
-    if (!gotNode || !snap.ok || !snap.canViewAsTensor) {
+    if (!gotNode || !snap.ok || !snap.CanViewAs(guikit::inspector::InspectViewMask::Tensor)) {
         if (wasAsync) m_source.SetAsyncEnabled(true);
         if (outError) *outError = keel::String::from("Active node does not expose a 2D slice or table");
         return false;
     }
 
-    guikit::inspector::InspectSliceSpec slice = activeView.TensorView().SliceSpec().Clone();
+    guikit::inspector::InspectSliceSpec slice = activeView.Tensor().SliceSpec().Clone();
     slice.NormalizeForDims(snap.tensor.dims.as_ref());
     const keel::u64 totalRows = snap.tensor.RowsForAxes(slice.rowDim);
     const keel::u64 totalCols = snap.tensor.ColsForAxes(slice.colDim);
@@ -405,7 +405,7 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
             }
 
             const auto& activeSnap = m_tabs[keel::as<keel::usize>(m_activeTab)].view->Snapshot();
-            if (activeSnap.ok && activeSnap.canViewAsTensor) {
+            if (activeSnap.ok && activeSnap.CanViewAs(guikit::inspector::InspectViewMask::Tensor)) {
                 if (tb.Action({
                         .text = "Export CSV...",
                         .icon = Icon::Download(),
@@ -535,7 +535,7 @@ void InspectorWorkbench::Render(guikit::Context& ui) {
 
     // 4. Active Inspector Pane (or Side-by-Side Split Compare)
     auto& primaryView = *m_tabs[keel::as<keel::usize>(m_activeTab)].view;
-    guikit::inspector::InspectorViewOptions paneOpts{};
+    guikit::inspector::DataInspectorOptions paneOpts{};
     paneOpts.showTitleBar = true;
     paneOpts.width = SizeMode::Stretch;
     paneOpts.height = SizeMode::Stretch;

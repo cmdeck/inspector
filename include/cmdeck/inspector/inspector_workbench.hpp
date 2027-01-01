@@ -70,7 +70,7 @@ private:
     struct OpenDocumentTab {
         keel::String filePath{};
         keel::String label{};
-        keel::UniquePtr<guikit::inspector::InspectorView> view{};
+        keel::UniquePtr<guikit::inspector::DataInspector> view{};
     };
 
     void LoadRecentFiles();
@@ -87,7 +87,7 @@ private:
     bool m_splitCompare = false;
     keel::f32 m_splitRatio = 0.50f;
     keel::String m_comparePath{};
-    guikit::inspector::InspectorView m_compareView{};
+    guikit::inspector::DataInspector m_compareView{};
 
     keel::Array<keel::String> m_recentFiles{};
     keel::String m_statusMsg{};
